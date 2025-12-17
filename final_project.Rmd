@@ -1,0 +1,247 @@
+---
+title: "ESS523A Final project"
+author: "Isabella Felsing"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    theme: cosmo
+    code_folding: hide
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE, results = 'hide')
+```
+
+# Farmers Markets and Socioeconomic Levels
+
+Farmers markets provide healthy, fresh, and locally-sourced food to residents and support local agricultural systems. However, access to these markets may not be equitable across various socioeconomic levels. This project will answer the research question of if farmers markets in Colorado tend to be located in higher-income areas. Understanding this relationship has implications for food security and access to healthy foods, social justice, policy decisions, and sustainable food systems.
+
+![Picture of a farmers market in Colorado](C:/Users/isabe/OneDrive/Desktop/ESS523A/Final_proj/vail-farmers-market-copy-2.webp)*Source: Colorado Expression. (n.d.). See why these nine Colorado farmers markets are a must-see this summer. Retrieved from <https://www.coloradoexpression.com/see-why-these-nine-colorado-farmers-markets-are-a-must-see-this-summer/>*
+
+## Methods
+
+1\. Retrieve data
+
+-   Data sources:
+
+    -   USDA Farmers Market Directory (2025)
+
+    -   U.S. Census Bureau American Community Survey (2022)
+
+2\. Interpret and manipulate data
+
+-   Filter farmers market data to Colorado locations
+
+-   Retrieve median household income data for counties
+
+3\. Create visualizations
+
+-   Overlay market locations with income levels
+-   Scatter plot and box plot
+
+4\. Analysis
+
+-   Conduct statistical analysis to test the strength of relationship
+
+## Retrieving Data
+
+Load in necessary packages
+
+```{r message = FALSE, warning= FALSE, include= FALSE}
+library(tidyverse)
+library(palmerpenguins)
+library(rmarkdown)
+library(ggthemes)
+library(RColorBrewer)
+library(viridis)
+library(ggdark)
+library(plotly)
+library(lterdatasampler)
+library(rstatix)
+library(usethis)
+library(gitcreds)
+library(tidycensus)
+library(sf)
+```
+
+### USDA Farmers Market Directory
+
+First, I found a directory by the USDA that contains a list of all the farmers markets in the United States. This CSV file was available for download on their website.
+
+```{r}
+farmers_market_2<- read.csv("C:/Users/isabe/OneDrive/Desktop/ESS523A/Final_proj/Data/farmersmarket_2025-121016104_csv_2.csv")
+```
+
+Then, I filtered that file to only include farmers markets in the state of Colorado.
+
+```{r}
+farmers_markets_CO<- farmers_market_2 %>%
+  filter(grepl(", Colorado", location_address, ignore.case= TRUE))
+```
+
+### United States Census Bureau API
+
+Next, I loaded in the data set for socioeconomic areas, which I got as an API from the United States Census Bureau.
+
+```{r results= 'hide', message= FALSE, warning= FALSE}
+census_api_key("c50f97211be9d0e2cf80f01e4df51b459c23b6ac", install = TRUE, overwrite= TRUE)
+```
+
+To make this data set useful for the purposes of this project, I made an object called "co_poverty" that defines the median income for that region and anything below that as the poverty rate.
+
+```{r}
+co_poverty <- get_acs(
+  geography = "county",
+  state = "CO",
+  variables = c(
+    median_income = "B19013_001",
+    poverty_rate = "B17001_002"
+  ),
+  year = 2022,
+  geometry = TRUE
+)
+```
+
+## Data Summary Table
+
+### Farmers Markets
+
+```{r echo=FALSE, results='show'}
+farmers_markets_CO %>%
+  count(listing_name) %>%
+  arrange(desc(n)) %>%
+  rename("County"= listing_name, "Number of Markets" = n) %>%
+  head(10) %>%
+  knitr::kable(caption="Top 10 Counties by Number of Farmers Markets")
+```
+
+### Socioeconomic Levels
+
+```{r echo=FALSE, results='show'}
+co_poverty %>%
+  st_drop_geometry() %>%
+  summarize('Mean Median Income' = mean(estimate, na.rm= TRUE), 'Min Income' = min(estimate, na.rm= TRUE), 'Max Income'= max(estimate, na.rm = TRUE)) %>%
+  knitr::kable(caption= "Income Distribution Across Colorado Counties")
+```
+
+## Mapping
+
+To depict how economic status and the presence of farmers markets are related, I made maps to show the relationship.
+
+First I needed to make the farmers market data set a spatial object to plot it.
+
+```{r}
+farmers_market_sf<- st_as_sf(farmers_markets_CO, coords = c("location_x", "location_y"), crs= 4326, remove = FALSE)
+```
+
+I also needed to make sure the poverty and farmers market objects had the same CRS.
+
+```{r}
+farmers_market_sf<- st_transform(farmers_market_sf, st_crs(co_poverty))
+```
+
+### Scatter Plot
+
+A scatter plot is useful in this situation because it shows where the farmers markets are located on a map as well as the income level of each county in Colorado.
+
+```{r echo=FALSE, results='show'}
+map_plot<- ggplot() +
+  geom_sf(data = co_poverty, aes(fill = estimate, text= paste("County:", NAME, "<br>Income:", estimate))) +
+  geom_sf(data = farmers_market_sf, color = "red", size = 3) + 
+  scale_fill_viridis_c(option = "plasma") +
+  labs(title = "Farmers Markets and Median Income in Colorado") +
+  theme_minimal()
+ggplotly(map_plot, tooltip= "text")
+```
+
+### Box Plot
+
+To make the box plot, I first need to create a variable that shows places that have farmers markets.
+
+```{r}
+counties_with_markets<- st_join(co_poverty, farmers_market_sf, join= st_intersects)
+county_ids_with_markets<- counties_with_markets %>%
+  filter(!is.na(listing_id)) %>%
+  pull(GEOID) %>%
+  unique()
+co_poverty<- co_poverty %>%
+  mutate(has_market= GEOID %in% county_ids_with_markets)
+table(co_poverty$has_market)
+```
+
+```{r}
+market_counts<- farmers_market_sf %>%
+  st_join(co_poverty, join= st_within) %>%
+  st_drop_geometry() %>%
+  count(GEOID, name= "num_markets")
+co_poverty<- co_poverty %>%
+  left_join(market_counts, by= "GEOID") %>%
+  mutate(num_markets = replace_na(num_markets, 0))
+table(co_poverty$num_markets)
+```
+
+Then, I made a box plot that shows the difference of income distribution between places with and without farmers markets.
+
+```{r echo=FALSE, results='show'}
+ggplot(co_poverty, aes(x=has_market, y= estimate, fill= has_market))+
+  geom_boxplot()+
+  scale_fill_manual(values=c("#E63946", "#06FFA5"))+
+  labs(title= "Income Distribution: Counties With vs Without Farmers Markets", x= "Has Farmers Market", y= "Median Household Income", fill= "Market Presence")+
+  scale_x_discrete(labels= c("No Market", "Has Market"))+
+  theme_minimal()+
+  theme(legend.position = "none")
+```
+
+### Both the scatter plot and box plot depict that farmers markets in Colorado tend to be in higher-income areas.
+
+## Statistical Test
+
+I conducted a Welch Two Sample t-test to show the strength of the relationship.
+
+```{r}
+t_test_result<- t.test(estimate~ has_market, data=co_poverty)
+t_test_result
+```
+
+### Summary of t-test
+
+```{r echo=FALSE, results='show'}
+summary_stats <- co_poverty %>%
+  st_drop_geometry() %>%
+  group_by(has_market) %>%
+  summarize(
+    `Mean Income` = paste0("$", format(round(mean(estimate, na.rm = TRUE), 0), big.mark = ",")),
+    `Number of Counties` = n()
+  ) %>%
+  mutate(has_market = ifelse(has_market, "Has Market", "No Market"))
+
+knitr::kable(summary_stats, 
+             caption = "Median Income by Farmers Market Presence",
+             col.names = c("Market Status", "Mean Median Income", "Number of Counties"))
+```
+
+### Results:
+
+-   The p-value is 0.03247, which is statistically significant, meaning that the difference in income between counties with and without farmers markets is not due to random chance.
+
+-   Mean incomes: counties without farmers markets is \$36,237 and counties with farmers markets is \$59,372, which is a difference of \$23,135.
+
+-   The confidence intervals show that it is 95% confident that the difference in means is between \$2,122 and \$44,148
+
+## Discussion
+
+It is clear through this analysis that farmers markets in Colorado are disproportionately located in higher-income areas. This is seen through the map created and the statistical tests conducted. This disparity suggests that lower-income communities have reduced access to fresh, healthy foods. In order to improve this issue, there should be policy initiatives to support farmers markets in lower-income areas. There could also be mobile farmers markets or incentive programs. It is important that local groups concerned with equitable access to healthy foods are knowledgeable about this research. One limitation is that this analysis uses county-level data, so more detailed geographical data (ZIP codes) would provide more in-depth insights.
+
+## References
+
+Colorado Expression. (n.d.). Vail Farmers Market [Photograph]. In *See why these nine Colorado farmers markets are a must-see this summer*. <https://www.coloradoexpression.com/see-why-these-nine-colorado-farmers-markets-are-a-must-see-this-summer/>
+
+U.S. Census Bureau. (2022). *American Community Survey 5-year estimates* [Data set]. <https://www.census.gov/programs-surveys/acs>
+
+U.S. Department of Agriculture, Agricultural Marketing Service. (2025). *National farmers market directory* [Data set]. <https://www.ams.usda.gov/local-food-directories/farmersmarkets>
